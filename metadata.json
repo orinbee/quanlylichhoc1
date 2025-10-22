@@ -1,0 +1,5 @@
+{
+  "name": "Quản lý thời gian học",
+  "description": "Ứng dụng quản lý thời khóa biểu, tạo các ghi chú, lịch học cho từng ngày. Nhắc nhở người dùng khi gần đến lịch học.",
+  "requestFramePermissions": []
+}
