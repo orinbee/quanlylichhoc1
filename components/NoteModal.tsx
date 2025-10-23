@@ -42,6 +42,7 @@ const NoteModal: React.FC<NoteModalProps> = ({ isOpen, onClose, onSave, noteToEd
       description,
       priority,
       completed: noteToEdit ? noteToEdit.completed : false,
+      completionDate: noteToEdit ? noteToEdit.completionDate : null,
     };
     onSave(newNote);
     onClose();

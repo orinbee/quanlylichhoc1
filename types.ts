@@ -21,6 +21,7 @@ export interface Note {
   description: string;
   priority: Priority;
   completed: boolean;
+  completionDate?: string | null; // ISO string for date
 }
 
 export interface DeadlineTask {

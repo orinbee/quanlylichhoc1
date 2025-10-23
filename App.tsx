@@ -1,8 +1,10 @@
 
+
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { GoogleGenAI } from "@google/genai";
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, serverTimestamp } from 'firebase/firestore';
+// FIX: The `User` type is now a separate type export in Firebase v9+.
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import type { WorkBook } from 'xlsx';
 import { Note, Priority, Schedule, DAYS_OF_WEEK, ScheduleItem, DeadlineTask, Recurrence } from './types';
@@ -12,7 +14,7 @@ import ConfirmationModal from './components/ConfirmationModal';
 import AnalysisModal from './components/AnalysisModal';
 import Login from './components/Login';
 import Auth from './components/Auth';
-import { PlusIcon, EditIcon, TrashIcon, UploadIcon, BellIcon, FilterIcon, SparklesIcon, ChevronLeftIcon, ChevronRightIcon, CalendarIcon, ClipboardCheckIcon, SunIcon, MoonIcon, SystemIcon } from './components/icons';
+import { PlusIcon, EditIcon, TrashIcon, UploadIcon, BellIcon, FilterIcon, SparklesIcon, ChevronLeftIcon, ChevronRightIcon, CalendarIcon, ClipboardCheckIcon, SunIcon, MoonIcon, SystemIcon, XIcon, CheckIcon } from './components/icons';
 
 // --- Toast Notification Components ---
 
@@ -21,12 +23,6 @@ interface ToastData {
   title: string;
   message: React.ReactNode;
 }
-
-const XIcon: React.FC<{ className?: string }> = ({ className }) => (
-     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className={className}>
-        <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
-    </svg>
-);
 
 interface ToastNotificationProps {
   toast: ToastData;
@@ -95,6 +91,8 @@ const App: React.FC = () => {
     const [noteToEdit, setNoteToEdit] = useState<Note | null>(null);
     const [scheduleContextForModal, setScheduleContextForModal] = useState<{ dayOfWeek: string; session: 'morning' | 'afternoon'; subject: string; period: string; } | null>(null);
     const [noteIdToDelete, setNoteIdToDelete] = useState<string | null>(null);
+    const [editingScheduleItem, setEditingScheduleItem] = useState<{ day: string; session: 'morning' | 'afternoon'; index: number } | null>(null);
+    const [editingSubjectText, setEditingSubjectText] = useState('');
 
     const [isDeadlineModalOpen, setIsDeadlineModalOpen] = useState(false);
     const [deadlineTaskToEdit, setDeadlineTaskToEdit] = useState<DeadlineTask | null>(null);
@@ -597,16 +595,58 @@ ${JSON.stringify(dataForAI, null, 2)}
         if (!note) return;
 
         const updatedCompleted = !note.completed;
+        const updatedCompletionDate = updatedCompleted ? new Date().toISOString() : null;
+        
         const noteRef = doc(db, 'users', user.uid, 'notes', noteId);
         try {
-            await updateDoc(noteRef, { completed: updatedCompleted });
-            setNotes(notes => notes.map(n => n.id === noteId ? { ...n, completed: updatedCompleted } : n));
+            await updateDoc(noteRef, { completed: updatedCompleted, completionDate: updatedCompletionDate });
+            setNotes(notes => notes.map(n => n.id === noteId ? { ...n, completed: updatedCompleted, completionDate: updatedCompletionDate } : n));
         } catch (error) {
             console.error("Error updating note completion:", error);
             addToast("Lỗi", "Không thể cập nhật trạng thái ghi chú.");
         }
     };
     
+    // --- Schedule Edit Handlers ---
+    const startEditingScheduleItem = (day: string, session: 'morning' | 'afternoon', index: number, currentSubject: string) => {
+        setEditingScheduleItem({ day, session, index });
+        setEditingSubjectText(currentSubject);
+    };
+
+    const handleCancelSubjectEdit = () => {
+        setEditingScheduleItem(null);
+        setEditingSubjectText('');
+    };
+
+    const handleSaveSubjectChange = async () => {
+        if (!editingScheduleItem || !user) return;
+        const { day, session, index } = editingScheduleItem;
+        const newSchedule = JSON.parse(JSON.stringify(schedule));
+        const trimmedSubject = editingSubjectText.trim();
+
+        if (trimmedSubject) {
+            if (newSchedule[day]?.[session]?.[index]) {
+                newSchedule[day][session][index].subject = trimmedSubject;
+            }
+        } else {
+             if (newSchedule[day]?.[session]) {
+                newSchedule[day][session].splice(index, 1);
+            }
+        }
+        
+        try {
+            const scheduleDocRef = doc(db, 'users', user.uid, 'data', 'schedule');
+            await setDoc(scheduleDocRef, { schedule: newSchedule });
+            setSchedule(newSchedule);
+            addToast("Thành công", `Thời khóa biểu đã được cập nhật.`);
+        } catch (error) {
+            console.error("Error saving updated schedule:", error);
+            addToast("Lỗi", "Không thể cập nhật thời khóa biểu.");
+        } finally {
+            setEditingScheduleItem(null);
+        }
+    };
+
     // --- Deadline Handlers ---
     const openDeadlineModalToAdd = useCallback(() => {
         setDeadlineTaskToEdit(null);
@@ -715,6 +755,8 @@ ${JSON.stringify(dataForAI, null, 2)}
     const handleNextWeek = () => setCurrentDate(d => new Date(d.setDate(d.getDate() + 7)));
     
     const weekDays = getWeekDays(currentDate);
+    const startOfWeekDate = new Date(weekDays[0]);
+    startOfWeekDate.setHours(0, 0, 0, 0);
 
     const formatDateRange = (start: Date, end: Date) => {
         const options: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long', year: 'numeric' };
@@ -865,59 +907,96 @@ ${JSON.stringify(dataForAI, null, 2)}
                                     {activeView === 'schedule' ? (
                                         (() => {
                                             const scheduleForDay = schedule[dayName];
-                                            const renderSubject = (item: ScheduleItem, session: 'morning' | 'afternoon') => {
-                                                const notesForDay = notes.filter(note => note.dayOfWeek === dayName);
-                                                const notesForSubject = notesForDay.filter(n => {
-                                                     if (n.subject !== item.subject || n.session !== session || n.period !== item.period) return false;
-                                                     if (priorityFilter !== 'All' && n.priority !== priorityFilter) return false;
-                                                     const noteStatus = n.completed ? 'Completed' : 'Incomplete';
-                                                     if (statusFilter !== 'All' && noteStatus !== statusFilter) return false;
-                                                     return true;
-                                                }).sort((a,b) => a.time.localeCompare(b.time));
+                                            const renderSession = (session: 'morning' | 'afternoon') => (
+                                                <div className="space-y-2">
+                                                    {scheduleForDay?.[session].map((item, i) => {
+                                                        if (!item.subject && editingScheduleItem?.index !== i) return null;
 
-                                                const sessionColors = session === 'morning' 
-                                                    ? "bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200 border-yellow-300 dark:border-yellow-700" 
-                                                    : "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-800 dark:text-indigo-200 border-indigo-300 dark:border-indigo-700";
+                                                        const isEditingThisItem = editingScheduleItem?.day === dayName && editingScheduleItem?.session === session && editingScheduleItem?.index === i;
+                                                        const notesForSubject = notes.filter(n => {
+                                                            if (n.subject !== item.subject || n.session !== session || n.period !== item.period || n.dayOfWeek !== dayName) return false;
+                                                            if (priorityFilter !== 'All' && n.priority !== priorityFilter) return false;
+                                                            const noteStatus = n.completed ? 'Completed' : 'Incomplete';
+                                                            if (statusFilter !== 'All' && noteStatus !== statusFilter) return false;
+                                                            
+                                                            if (n.completed && n.completionDate) {
+                                                                const completionDate = new Date(n.completionDate);
+                                                                if (completionDate < startOfWeekDate) {
+                                                                    return false;
+                                                                }
+                                                            }
 
-                                                return (
-                                                    <div className={`p-2 rounded-lg ${sessionColors}`}>
-                                                        <div 
-                                                            onClick={() => openModalToAdd(dayName, session, item.subject, item.period)} 
-                                                            className="flex justify-between items-center cursor-pointer group rounded-md hover:bg-black/5 dark:hover:bg-white/10 p-1 -m-1 transition-colors"
-                                                            title={`Thêm ghi chú cho ${item.subject}`}
-                                                            aria-label={`Thêm ghi chú cho ${item.subject}`}
-                                                        >
-                                                            <div className="flex-grow min-w-0">
-                                                                <p className="font-bold text-sm truncate">{item.subject}</p>
-                                                                <p className="text-xs text-gray-500 dark:text-gray-400">{item.period}</p>
-                                                            </div>
-                                                            <PlusIcon className="h-5 w-5 opacity-40 group-hover:opacity-100 transition-opacity flex-shrink-0 ml-2" />
-                                                        </div>
-                                                        {notesForSubject.length > 0 && <div className="mt-2 pt-2 border-t border-black/10 dark:border-white/10 space-y-2">
-                                                            {notesForSubject.map(note => (
-                                                                <div key={note.id} className={`p-2 rounded-lg border-l-4 ${priorityColor(note.priority)} ${note.completed ? 'opacity-50 bg-gray-100 dark:bg-gray-900/50' : 'bg-white dark:bg-gray-700/60 shadow-sm'}`}>
-                                                                    <div className="flex items-start gap-2">
-                                                                        <input type="checkbox" checked={note.completed} onChange={() => toggleNoteCompletion(note.id)} className="mt-1 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"/>
-                                                                        <div className="flex-1">
-                                                                            <p className={`font-bold text-sm truncate ${note.completed ? 'line-through' : ''}`}>{note.taskName}</p>
-                                                                            <p className={`text-xs ${note.completed ? 'line-through' : 'text-gray-500 dark:text-gray-400'}`}>{note.time}</p>
-                                                                            {note.description && <p className="text-xs text-gray-600 dark:text-gray-300 mt-1 truncate">{note.description}</p>}
-                                                                        </div>
+                                                            return true;
+                                                        }).sort((a, b) => a.time.localeCompare(b.time));
+                                                        
+                                                        const sessionColors = session === 'morning'
+                                                            ? "bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200 border-yellow-300 dark:border-yellow-700"
+                                                            : "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-800 dark:text-indigo-200 border-indigo-300 dark:border-indigo-700";
+
+                                                        return (
+                                                            <div key={`${session}-${i}`} className={`p-2 rounded-lg ${sessionColors}`}>
+                                                                <div className="flex justify-between items-center group">
+                                                                    <div className="flex-grow min-w-0 pr-2">
+                                                                        {isEditingThisItem ? (
+                                                                            <input
+                                                                                type="text"
+                                                                                value={editingSubjectText}
+                                                                                onChange={(e) => setEditingSubjectText(e.target.value)}
+                                                                                onKeyDown={(e) => {
+                                                                                    if (e.key === 'Enter') { e.preventDefault(); handleSaveSubjectChange(); }
+                                                                                    if (e.key === 'Escape') handleCancelSubjectEdit();
+                                                                                }}
+                                                                                autoFocus
+                                                                                className="w-full bg-transparent p-0 border-b-2 border-blue-500 focus:outline-none text-sm font-bold text-gray-800 dark:text-gray-200"
+                                                                            />
+                                                                        ) : (
+                                                                            <>
+                                                                                <p className="font-bold text-sm truncate">{item.subject}</p>
+                                                                                <p className="text-xs text-gray-500 dark:text-gray-400">{item.period}</p>
+                                                                            </>
+                                                                        )}
                                                                     </div>
-                                                                    {!note.completed && <div className="flex gap-2 mt-2 pl-6">
-                                                                        <button onClick={() => openModalToEdit(note)} className="text-blue-500 hover:text-blue-700"><EditIcon className="h-4 w-4" /></button>
-                                                                        <button onClick={() => setNoteIdToDelete(note.id)} className="text-red-500 hover:text-red-700"><TrashIcon className="h-4 w-4" /></button>
-                                                                    </div>}
+                                                                    <div className="flex items-center space-x-1 flex-shrink-0">
+                                                                        {isEditingThisItem ? (
+                                                                            <>
+                                                                                <button onClick={handleSaveSubjectChange} className="p-1 rounded-md hover:bg-green-100 dark:hover:bg-green-800" title="Lưu"><CheckIcon className="h-4 w-4 text-green-600 dark:text-green-400" /></button>
+                                                                                <button onClick={handleCancelSubjectEdit} className="p-1 rounded-md hover:bg-red-100 dark:hover:bg-red-800" title="Hủy"><XIcon className="h-4 w-4 text-red-600 dark:text-red-400" /></button>
+                                                                            </>
+                                                                        ) : (
+                                                                            <>
+                                                                                <button onClick={() => startEditingScheduleItem(dayName, session, i, item.subject)} className="p-1 rounded-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/10 dark:hover:bg-white/10 transition-opacity" title="Sửa môn học"><EditIcon className="h-4 w-4 text-gray-600 dark:text-gray-300" /></button>
+                                                                                <button onClick={() => openModalToAdd(dayName, session, item.subject, item.period)} className="p-1 rounded-md opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/10 dark:hover:bg-white/10 transition-opacity" title={`Thêm ghi chú cho ${item.subject}`}><PlusIcon className="h-5 w-5" /></button>
+                                                                            </>
+                                                                        )}
+                                                                    </div>
                                                                 </div>
-                                                            ))}
-                                                        </div>}
-                                                    </div>
-                                                );
-                                            }
+                                                                {notesForSubject.length > 0 && <div className="mt-2 pt-2 border-t border-black/10 dark:border-white/10 space-y-2">
+                                                                    {notesForSubject.map(note => (
+                                                                        <div key={note.id} className={`p-2 rounded-lg border-l-4 ${priorityColor(note.priority)} ${note.completed ? 'opacity-50 bg-gray-100 dark:bg-gray-900/50' : 'bg-white dark:bg-gray-700/60 shadow-sm'}`}>
+                                                                            <div className="flex items-start gap-2">
+                                                                                <input type="checkbox" checked={note.completed} onChange={() => toggleNoteCompletion(note.id)} className="mt-1 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+                                                                                <div className="flex-1">
+                                                                                    <p className={`font-bold text-sm truncate ${note.completed ? 'line-through' : ''}`}>{note.taskName}</p>
+                                                                                    <p className={`text-xs ${note.completed ? 'line-through' : 'text-gray-500 dark:text-gray-400'}`}>{note.time}</p>
+                                                                                    {note.description && <p className="text-xs text-gray-600 dark:text-gray-300 mt-1 truncate">{note.description}</p>}
+                                                                                </div>
+                                                                            </div>
+                                                                            {!note.completed && <div className="flex gap-2 mt-2 pl-6">
+                                                                                <button onClick={() => openModalToEdit(note)} className="text-blue-500 hover:text-blue-700"><EditIcon className="h-4 w-4" /></button>
+                                                                                <button onClick={() => setNoteIdToDelete(note.id)} className="text-red-500 hover:text-red-700"><TrashIcon className="h-4 w-4" /></button>
+                                                                            </div>}
+                                                                        </div>
+                                                                    ))}
+                                                                </div>}
+                                                            </div>
+                                                        )
+                                                    })}
+                                                </div>
+                                            );
                                             return scheduleForDay ? (
                                                 <>
-                                                    {scheduleForDay.morning.length > 0 && <div className="space-y-2">{scheduleForDay.morning.map((item, i) => item.subject && <div key={`m-${i}`}>{renderSubject(item, 'morning')}</div>)}</div>}
-                                                    {scheduleForDay.afternoon.length > 0 && <div className="space-y-2 mt-2">{scheduleForDay.afternoon.map((item, i) => item.subject && <div key={`a-${i}`}>{renderSubject(item, 'afternoon')}</div>)}</div>}
+                                                    {renderSession('morning')}
+                                                    {renderSession('afternoon')}
                                                 </>
                                             ) : null;
                                         })()

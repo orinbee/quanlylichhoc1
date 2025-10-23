@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User } from 'firebase/auth';
+// FIX: The `User` type is now a separate type export in Firebase v9+.
+import type { User } from 'firebase/auth';
 import { signOut, auth } from '../firebase';
 
 interface AuthProps {
